@@ -59,7 +59,7 @@ jobs:
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Preparar herramientas Kubernetes
-        uses: azure/setup-kubectl@v4
+        uses: azure/setup-kubectl@v5
 
       - name: Preparar Helm
         uses: azure/setup-helm@v4
