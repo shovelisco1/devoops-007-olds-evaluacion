@@ -1,0 +1,66 @@
+# Puerta de entrada al clúster.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: microservicio
+  namespace: microservicio
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts: ["*"]
+---
+# Enrutamiento: solo /api sale al exterior; /metrics queda interno.
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: microservicio
+  namespace: microservicio
+spec:
+  hosts: ["*"]
+  gateways: ["microservicio"]
+  http:
+    - match:
+        - uri:
+            prefix: /api/
+      timeout: 5s
+      retries:
+        attempts: 2
+        perTryTimeout: 2s
+        retryOn: connect-failure,refused-stream,unavailable
+      route:
+        - destination:
+            host: microservicio
+            port:
+              number: 3000
+---
+# Balanceo entre Pods y expulsión temporal de los que fallan (circuit breaker).
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: microservicio
+  namespace: microservicio
+spec:
+  host: microservicio
+  trafficPolicy:
+    loadBalancer:
+      simple: ROUND_ROBIN
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+---
+# Tráfico cifrado y autenticado (mTLS) obligatorio entre servicios.
+# Usar en el clúster simulado: en EKS, el ServiceMonitor consulta /metrics sin mTLS.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: microservicio
+spec:
+  mtls:
+    mode: STRICT

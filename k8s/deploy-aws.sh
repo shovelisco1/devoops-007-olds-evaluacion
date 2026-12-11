@@ -19,11 +19,12 @@ aws ecr get-login-password --region "$AWS_REGION" | docker login \
   --username AWS \
   --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
-docker build --pull --tag "$IMAGE_URI" "$ROOT_DIR"
+docker build --pull --build-arg GIT_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)" --tag "$IMAGE_URI" "$ROOT_DIR"
 docker push "$IMAGE_URI"
 
 kubectl apply -f "$ROOT_DIR/k8s/namespace.yaml"
-sed "s|IMAGE_URI_PLACEHOLDER|${IMAGE_URI}|g" "$ROOT_DIR/k8s/app.yaml" | kubectl apply -f -
+sed "s|example.invalid/microservicio:placeholder|${IMAGE_URI}|g" "$ROOT_DIR/k8s/app.yaml" | kubectl apply -f -
+kubectl apply -f "$ROOT_DIR/k8s/hpa.yaml"
 kubectl rollout status deployment/microservicio -n microservicio --timeout=180s
 
 printf '\nImagen publicada y desplegada: %s\n' "$IMAGE_URI"
