@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -24,9 +23,12 @@ if [[ ! -f coverage/coverage-summary.json ]]; then
   exit 1
 fi
 
+BUILD_START_SECONDS=$(date +%s)
+docker compose build microservicio
 START_SECONDS=$(date +%s)
+BUILD_DURATION=$((START_SECONDS - BUILD_START_SECONDS))
 
-docker compose --profile monitoring up --build -d
+docker compose --profile monitoring up -d
 
 for intento in $(seq 1 30); do
   if curl --fail --silent "${SERVICE_URL}/api/health" >/dev/null; then
@@ -57,7 +59,7 @@ done
 END_SECONDS=$(date +%s)
 DEPLOYMENT_DURATION=$((END_SECONDS - START_SECONDS))
 
-CI_DEPLOYMENT_DURATION_SECONDS="$DEPLOYMENT_DURATION" node scripts/push-ci-metrics.js
+CI_BUILD_DURATION_SECONDS="$BUILD_DURATION" CI_DEPLOYMENT_DURATION_SECONDS="$DEPLOYMENT_DURATION" node scripts/push-ci-metrics.js
 
 echo "Microservicio: ${SERVICE_URL}"
 echo "Grafana: http://localhost:3001"

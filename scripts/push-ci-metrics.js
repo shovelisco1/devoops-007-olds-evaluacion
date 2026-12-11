@@ -10,10 +10,14 @@ async function main() {
   const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
   const coverage = Number(summary.total?.lines?.pct);
   const deploymentDuration = Number(process.env.CI_DEPLOYMENT_DURATION_SECONDS);
+  const buildDuration = process.env.CI_BUILD_DURATION_SECONDS ? Number(process.env.CI_BUILD_DURATION_SECONDS) : null;
 
   if (!Number.isFinite(coverage)) throw new Error('No se pudo leer la cobertura de líneas de Jest.');
   if (!Number.isFinite(deploymentDuration) || deploymentDuration < 0) {
     throw new Error('CI_DEPLOYMENT_DURATION_SECONDS debe contener la duración del despliegue en segundos.');
+  }
+  if (buildDuration !== null && (!Number.isFinite(buildDuration) || buildDuration < 0)) {
+    throw new Error('CI_BUILD_DURATION_SECONDS debe contener la duración de la construcción en segundos.');
   }
 
   const pushgateway = (process.env.PROMETHEUS_PUSHGATEWAY_URL || 'http://127.0.0.1:9091').replace(/\/$/, '');
@@ -28,6 +32,11 @@ async function main() {
     '# HELP ci_deployment_duration_seconds Duration of the simulated deployment in seconds.',
     '# TYPE ci_deployment_duration_seconds gauge',
     `ci_deployment_duration_seconds ${deploymentDuration}`,
+    ...(buildDuration === null ? [] : [
+      '# HELP ci_build_duration_seconds Duration of the Docker image build in seconds.',
+      '# TYPE ci_build_duration_seconds gauge',
+      `ci_build_duration_seconds ${buildDuration}`
+    ]),
     ''
   ].join('\n');
 
@@ -42,7 +51,7 @@ async function main() {
     throw new Error(`Pushgateway respondió ${response.status}: ${detail}`);
   }
 
-  console.log(`Métricas CI enviadas: cobertura=${coverage}% y despliegue=${deploymentDuration}s`);
+  console.log(`Métricas CI enviadas: cobertura=${coverage}% despliegue=${deploymentDuration}s build=${buildDuration ?? 'sin medir'}`);
 }
 
 main().catch((error) => {

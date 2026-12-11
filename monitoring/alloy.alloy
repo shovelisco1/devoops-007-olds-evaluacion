@@ -1,0 +1,41 @@
+// Encuentra los contenedores marcados para enviar logs.
+discovery.docker "contenedores" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["devops.logs=loki"]
+  }
+}
+
+// Agrega la etiqueta "service" con el nombre del servicio de Compose.
+discovery.relabel "contenedores" {
+  targets = discovery.docker.contenedores.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "contenedores" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.contenedores.output
+  forward_to    = [loki.process.json.receiver]
+  refresh_interval = "5s"
+}
+
+// Los logs ya son JSON: el nivel (info, warn, error) se vuelve una etiqueta filtrable.
+loki.process "json" {
+  stage.json {
+    expressions = { level = "level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -1,0 +1,28 @@
+groups:
+  - name: microservicio
+    rules:
+      - alert: MicroservicioCaido
+        expr: up{job="microservicio"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: El microservicio no responde a Prometheus hace más de 30 segundos.
+
+      - alert: TasaErrores5xxAlta
+        expr: |
+          100 * sum(rate(http_requests_total{status_code=~"5.."}[5m]))
+            / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Más del 5% de las respuestas son errores 5xx.
+
+      - alert: LatenciaP95Alta
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: El 5% de las solicitudes más lentas supera los 500 ms.
