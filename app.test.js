@@ -22,6 +22,17 @@ describe('Pruebas del microservicio', () => {
     expect(response.headers['content-type']).toContain('application/json');
   });
 
+  it('informa el commit desplegado en /api/version', async () => {
+    const original = process.env.GIT_SHA;
+    process.env.GIT_SHA = 'abc123';
+    const response = await request(app).get('/api/version');
+    if (original === undefined) delete process.env.GIT_SHA;
+    else process.env.GIT_SHA = original;
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toEqual({ version: '1.0.0', commit: 'abc123' });
+  });
+
   it('responde correctamente a las sondas de Kubernetes', async () => {
     const live = await request(app).get('/api/live');
     const ready = await request(app).get('/api/ready');

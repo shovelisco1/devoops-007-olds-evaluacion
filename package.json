@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node index.js",
     "test": "jest --runInBand",
-    "test:ci": "jest --runInBand --coverage --coverageReporters=json-summary",
+    "test:ci": "jest --runInBand --coverage --coverageReporters=json-summary --coverageReporters=lcov --coverageReporters=text",
+    "test:acceptance": "node scripts/acceptance-test.js",
     "audit": "node scripts/audit-project.js",
     "monitoring:up": "bash scripts/monitoring-up.sh"
   },
