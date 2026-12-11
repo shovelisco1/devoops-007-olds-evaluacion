@@ -36,6 +36,11 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// Trazabilidad: indica qué commit está desplegado.
+app.get('/api/version', (req, res) => {
+  res.status(200).json({ version: '1.0.0', commit: process.env.GIT_SHA || 'local' });
+});
+
 // Endpoints separados para las sondas de Kubernetes.
 app.get('/api/live', (req, res) => {
   res.status(200).json({ status: 'success', message: 'Proceso activo' });

@@ -9,77 +9,352 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  IMAGE: microservicio-evaluacion:local
+
 jobs:
-  pipeline:
-    name: Pruebas, auditoría y despliegue simulado
+  convenciones:
+    name: 0. Convenciones de ramas y commits
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Obtener el código
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Configurar Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
-          cache: npm
 
-      - name: Instalar dependencias de forma reproducible
-        run: npm ci
+      - name: Validar flujo de ramas y formato de commits
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-conventions.js
 
-      - name: Ejecutar pruebas y medir cobertura
-        run: npm run test:ci
+  calidad:
+    name: 1. Pruebas y calidad
+    runs-on: ubuntu-latest
+    env:
+      HAY_SONAR: ${{ secrets.SONAR_TOKEN != '' }}
+      ES_MAIN: ${{ github.base_ref == 'main' || github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # SonarQube necesita el historial para identificar el código nuevo.
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Pruebas unitarias dentro del contenedor
+        run: |
+          docker build --pull --target test --tag microservicio-test .
+          docker run --name pruebas microservicio-test
+          docker cp pruebas:/app/coverage ./coverage
 
       - name: Auditoría de cumplimiento del proyecto
         run: npm run audit
 
-      - name: Revisar vulnerabilidades de dependencias
+      - name: Escanear la configuración de Docker y Kubernetes con Trivy
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            config --severity HIGH,CRITICAL --exit-code 1 .
+
+      - name: Guardar reporte de auditoría
+        uses: actions/upload-artifact@v7
+        with:
+          name: reporte-cumplimiento
+          path: reports/cumplimiento.json
+
+      - name: Guardar reporte de cobertura
+        uses: actions/upload-artifact@v7
+        with:
+          name: cobertura
+          path: coverage
+
+      - name: Análisis estático con SonarQube Cloud
+        if: env.ES_MAIN == 'true' && env.HAY_SONAR == 'true'
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: -Dsonar.qualitygate.wait=true
+
+      - name: Avisar si SonarQube no está configurado
+        if: env.ES_MAIN == 'true' && env.HAY_SONAR != 'true'
+        run: echo "::warning title=SonarQube omitido::Falta el secreto SONAR_TOKEN."
+
+  seguridad:
+    name: 2. Dependencias y secretos
+    runs-on: ubuntu-latest
+    env:
+      HAY_SNYK: ${{ secrets.SNYK_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Gitleaks revisa todos los commits, no solo el último.
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Buscar secretos en el historial con Gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --redact --verbose
+
+      - name: Vulnerabilidades de dependencias con npm audit
         run: npm audit --audit-level=high
 
-      - name: Desplegar microservicio y monitoreo con Docker Compose
+      - name: Vulnerabilidades de dependencias con Snyk
+        if: env.HAY_SNYK == 'true'
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          npm ci
+          npx --yes snyk@1 test --severity-threshold=high
+
+      - name: Avisar si Snyk no está configurado
+        if: env.HAY_SNYK != 'true'
+        run: echo "::warning title=Snyk omitido::Falta el secreto SNYK_TOKEN."
+
+  imagen:
+    name: 3. Imagen, escaneo y monitoreo
+    needs: [calidad, seguridad]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cobertura
+          path: coverage
+
+      - name: Construir imagen de producción
+        id: build
+        run: |
+          START=$(date +%s)
+          docker build --pull --build-arg GIT_SHA="$GITHUB_SHA" --tag "$IMAGE" .
+          echo "duracion=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
+
+      - name: Escanear la imagen con Trivy
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
+
+      - name: Generar inventario de componentes (SBOM)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --quiet --format cyclonedx "$IMAGE" > sbom.cdx.json
+          echo "SBOM con $(jq '.components | length' sbom.cdx.json) componentes."
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom
+          path: sbom.cdx.json
+
+      - name: Levantar microservicio y monitoreo con Docker Compose
         id: deploy
         run: |
-          START_MS=$(date +%s%3N)
-          docker compose --profile monitoring up --build -d
+          START=$(date +%s)
+          docker compose --profile monitoring up --no-build -d
+          EXPECTED_COMMIT="$GITHUB_SHA" npm run test:acceptance
+          curl --fail --silent --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:9091/-/ready
+          echo "duracion=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
 
-          for intento in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:3000/api/health; then
-              echo
-              echo "Healthcheck HTTP correcto."
+      - name: Enviar métricas del pipeline a Prometheus
+        env:
+          CI_BUILD_DURATION_SECONDS: ${{ steps.build.outputs.duracion }}
+          CI_DEPLOYMENT_DURATION_SECONDS: ${{ steps.deploy.outputs.duracion }}
+        run: |
+          node scripts/push-ci-metrics.js
+          curl --fail --silent --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:9090/-/ready
+          curl --fail --silent http://127.0.0.1:9090/api/v1/rules | grep -q MicroservicioCaido
+          for _ in $(seq 1 30); do
+            if curl --fail --silent --get http://127.0.0.1:3100/loki/api/v1/query_range \
+                --data-urlencode 'query={service="microservicio"}' | grep -q 'HTTP request completed'; then
+              echo "Loki recibe los logs del microservicio."
               break
             fi
-            if [ "$intento" -eq 30 ]; then
-              docker compose --profile monitoring logs
-              exit 1
-            fi
-            echo "Esperando al microservicio ($intento/30)..."
             sleep 2
           done
+          curl --fail --silent --get http://127.0.0.1:3100/loki/api/v1/query_range \
+            --data-urlencode 'query={service="microservicio"}' | grep -q 'HTTP request completed'
+          {
+            echo "### Métricas del pipeline"
+            echo "| Métrica | Valor |"
+            echo "|---|---|"
+            echo "| Cobertura de líneas | $(jq .total.lines.pct coverage/coverage-summary.json)% |"
+            echo "| Tiempo de build | ${CI_BUILD_DURATION_SECONDS}s |"
+            echo "| Duración del despliegue | ${CI_DEPLOYMENT_DURATION_SECONDS}s |"
+            echo "| Commit | $GITHUB_SHA |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          for intento in $(seq 1 20); do
-            if curl --fail --silent http://127.0.0.1:9091/-/ready >/dev/null; then
-              break
-            fi
-            if [ "$intento" -eq 20 ]; then
-              docker compose --profile monitoring logs pushgateway
-              exit 1
-            fi
-            sleep 1
-          done
-
-          END_MS=$(date +%s%3N)
-          DURATION=$(awk "BEGIN { printf \"%.3f\", ($END_MS - $START_MS) / 1000 }")
-          echo "deployment_duration=$DURATION" >> "$GITHUB_OUTPUT"
-          echo "Duración del despliegue de prueba: ${DURATION}s"
-
-      - name: Enviar métricas de cobertura y despliegue a Prometheus
-        env:
-          CI_DEPLOYMENT_DURATION_SECONDS: ${{ steps.deploy.outputs.deployment_duration }}
-        run: node scripts/push-ci-metrics.js
-
-      - name: Mostrar estado final de los contenedores
+      - name: Mostrar estado y logs
         if: always()
-        run: docker compose --profile monitoring ps || true
+        run: |
+          docker compose --profile monitoring ps
+          docker compose --profile monitoring logs --tail 20
 
       - name: Detener el entorno de prueba
         if: always()
-        run: docker compose --profile monitoring down --remove-orphans || true
+        run: docker compose --profile monitoring down --volumes --remove-orphans
+
+      - name: Guardar la imagen probada
+        run: docker save "$IMAGE" | gzip > imagen.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: imagen
+          path: imagen.tar.gz
+          retention-days: 3
+
+  aceptacion:
+    name: 4. Aceptación en Kubernetes con Istio
+    needs: imagen
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: imagen
+
+      - name: Crear clúster Kubernetes temporal
+        uses: helm/kind-action@v1.15.2
+        with:
+          cluster_name: aceptacion
+
+      - name: Desplegar y ejecutar pruebas de aceptación
+        run: |
+          docker load --input imagen.tar.gz
+          kind load docker-image "$IMAGE" --name aceptacion
+          bash k8s/deploy-simulado.sh "$IMAGE" "$GITHUB_SHA"
+
+  publicar:
+    name: 5. Publicar en Docker Hub
+    if: github.event_name == 'push'
+    needs: aceptacion
+    runs-on: ubuntu-latest
+    env:
+      HAY_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - name: Avisar si Docker Hub no está configurado
+        if: env.HAY_DOCKERHUB != 'true'
+        run: echo "::warning title=Publicación omitida::Faltan los secretos DOCKERHUB_USERNAME y DOCKERHUB_TOKEN."
+
+      - uses: actions/download-artifact@v8
+        if: env.HAY_DOCKERHUB == 'true'
+        with:
+          name: imagen
+
+      - uses: docker/login-action@v4
+        if: env.HAY_DOCKERHUB == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publicar la misma imagen que pasó las pruebas
+        if: env.HAY_DOCKERHUB == 'true'
+        env:
+          REPO: ${{ secrets.DOCKERHUB_USERNAME }}/microservicio-evaluacion
+          CANAL: ${{ github.ref_name == 'main' && 'latest' || 'develop' }}
+        run: |
+          docker load --input imagen.tar.gz
+          for tag in "$GITHUB_SHA" "$CANAL"; do
+            docker tag "$IMAGE" "$REPO:$tag"
+            docker push "$REPO:$tag"
+          done
+
+  produccion:
+    name: 6. Despliegue a producción simulada
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: publicar
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: production # GitHub espera aquí la aprobación de un revisor.
+    permissions:
+      contents: read
+      id-token: write # Credenciales temporales de AWS mediante OIDC.
+    env:
+      HAY_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      HAY_AWS: ${{ secrets.AWS_ROLE_TO_ASSUME != '' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cobertura
+          path: coverage
+
+      - name: Obtener la imagen publicada en Docker Hub
+        if: env.HAY_DOCKERHUB == 'true'
+        env:
+          USUARIO: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login --username "$USUARIO" --password-stdin
+          docker pull "$USUARIO/microservicio-evaluacion:$GITHUB_SHA"
+          docker tag "$USUARIO/microservicio-evaluacion:$GITHUB_SHA" "$IMAGE"
+
+      - uses: actions/download-artifact@v8
+        if: env.HAY_DOCKERHUB != 'true'
+        with:
+          name: imagen
+
+      - name: Cargar la imagen guardada por el pipeline
+        if: env.HAY_DOCKERHUB != 'true'
+        run: docker load --input imagen.tar.gz
+
+      - name: Crear clúster de producción simulado
+        uses: helm/kind-action@v1.15.2
+        with:
+          cluster_name: produccion
+
+      - name: Desplegar y verificar
+        id: deploy
+        run: |
+          START=$(date +%s)
+          kind load docker-image "$IMAGE" --name produccion
+          bash k8s/deploy-simulado.sh "$IMAGE" "$GITHUB_SHA"
+          echo "duracion=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
+
+      - name: Credenciales temporales de AWS
+        if: env.HAY_AWS == 'true'
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Publicar métricas en AWS CloudWatch
+        if: env.HAY_AWS == 'true'
+        env:
+          DURACION: ${{ steps.deploy.outputs.duracion }}
+        run: bash scripts/cloudwatch-metrics.sh "$(jq .total.lines.pct coverage/coverage-summary.json)" "$DURACION"
+
+      - name: Avisar si CloudWatch no está configurado
+        if: env.HAY_AWS != 'true'
+        run: echo "::warning title=CloudWatch omitido::Falta el secreto AWS_ROLE_TO_ASSUME."

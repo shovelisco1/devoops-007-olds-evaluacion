@@ -1,0 +1,10 @@
+# Usa las reglas oficiales. La única excepción es la clave pública del proyecto
+# en SonarQube Cloud: es un identificador, no una credencial.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Identificador público del proyecto en SonarQube Cloud"
+condition = "AND"
+paths = ['''sonar-project\.properties$''']
+regexes = ['''shovelisco1_devoops-007-olds-evaluacion''']

@@ -1,0 +1,34 @@
+# Autoescalado: agrega Pods cuando la CPU promedio supera el 70% de lo solicitado.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: microservicio
+  namespace: microservicio
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: microservicio
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    # Mide solo el contenedor de la aplicación, no el proxy de Istio.
+    - type: ContainerResource
+      containerResource:
+        name: cpu
+        container: microservicio
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+# Disponibilidad: nunca se permite quedar sin Pods durante un mantenimiento.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: microservicio
+  namespace: microservicio
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: microservicio

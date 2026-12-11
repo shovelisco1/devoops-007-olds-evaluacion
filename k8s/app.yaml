@@ -5,7 +5,6 @@ metadata:
   namespace: microservicio
 data:
   NODE_ENV: "production"
-  PORT: "3000"
   SERVICE_NAME: "microservicio-evaluacion"
 ---
 apiVersion: apps/v1
@@ -18,7 +17,12 @@ metadata:
     app.kubernetes.io/name: microservicio
     app.kubernetes.io/part-of: devops-ep3
 spec:
-  replicas: 2
+  # Sin "replicas": la cantidad de Pods la controla el HPA (k8s/hpa.yaml), entre 2 y 5.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: microservicio
@@ -27,6 +31,10 @@ spec:
       labels:
         app: microservicio
         app.kubernetes.io/name: microservicio
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+        prometheus.io/path: /metrics
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -37,12 +45,15 @@ spec:
           type: RuntimeDefault
       containers:
         - name: microservicio
-          image: IMAGE_URI_PLACEHOLDER
-          imagePullPolicy: Always
+          image: example.invalid/microservicio:placeholder
+          imagePullPolicy: IfNotPresent
           ports:
             - name: http
               containerPort: 3000
               protocol: TCP
+          env:
+            - name: PORT
+              value: "3000"
           envFrom:
             - configMapRef:
                 name: microservicio-config

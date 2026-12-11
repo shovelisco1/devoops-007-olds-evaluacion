@@ -160,7 +160,7 @@ En GitHub, abre **Settings → Branches → Add branch protection rule** y aplic
 
 - Require a pull request before merging.
 - Require status checks to pass before merging.
-- Selecciona `Pruebas, auditoría y despliegue simulado`.
+- Selecciona las etapas 1 a 4 del workflow `CI-CD Microservicio Node.js`.
 - Block force pushes y deletion.
 
 Así GitHub impedirá fusionar cambios cuando fallen las pruebas, la cobertura, la auditoría, npm audit o el despliegue simulado.
