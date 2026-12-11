@@ -63,7 +63,7 @@ jobs:
         uses: azure/setup-kubectl@v4
 
       - name: Preparar Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
 
       - name: Construir y publicar la imagen en ECR
         id: image
