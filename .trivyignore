@@ -1,0 +1,3 @@
+# KSV-0125: Trivy solo confía en algunos registros. prom/pushgateway es la imagen
+# oficial del proyecto Prometheus publicada en Docker Hub.
+KSV-0125

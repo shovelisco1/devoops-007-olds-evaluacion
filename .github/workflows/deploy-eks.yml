@@ -11,6 +11,7 @@ jobs:
   deploy:
     name: Build, publicar en ECR y desplegar en EKS
     runs-on: ubuntu-latest
+    environment: production
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
@@ -81,7 +82,7 @@ jobs:
             aws ecr create-repository --repository-name "$ECR_REPOSITORY" --region "$AWS_REGION" >/dev/null
           fi
 
-          docker build --pull --tag "$IMAGE_URI" .
+          docker build --pull --build-arg GIT_SHA="$GITHUB_SHA" --tag "$IMAGE_URI" .
           docker push "$IMAGE_URI"
           echo "image_uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
 
@@ -124,7 +125,8 @@ jobs:
           IMAGE_URI: ${{ steps.image.outputs.image_uri }}
         run: |
           START_MS=$(date +%s%3N)
-          sed "s|IMAGE_URI_PLACEHOLDER|${IMAGE_URI}|g" k8s/app.yaml | kubectl apply -f -
+          sed "s|example.invalid/microservicio:placeholder|${IMAGE_URI}|g" k8s/app.yaml | kubectl apply -f -
+          kubectl apply -f k8s/hpa.yaml
           kubectl rollout status deployment/microservicio -n microservicio --timeout=180s
           END_MS=$(date +%s%3N)
           DURATION=$(awk "BEGIN { printf \"%.3f\", ($END_MS - $START_MS) / 1000 }")
@@ -139,7 +141,7 @@ jobs:
           PORT_FORWARD_PID=$!
           trap 'kill "$PORT_FORWARD_PID" 2>/dev/null || true' EXIT
 
-          for intento in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if curl --fail --silent http://127.0.0.1:9091/metrics >/dev/null; then
               break
             fi
